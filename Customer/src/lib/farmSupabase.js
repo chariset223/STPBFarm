@@ -111,3 +111,10 @@ export async function updateFarmPendingPayment(orderId, paymentOption, method = 
   if (error) throw error
   return Array.isArray(data) ? data[0] : data
 }
+
+export async function cancelFarmCustomerOrder(orderId) {
+  if (!supabase) throw new Error('Supabase is not configured.')
+  const { data, error } = await supabase.rpc('cancel_own_farm_order', { target_order_id: orderId })
+  if (error) throw error
+  return data
+}
