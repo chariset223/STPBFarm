@@ -1,0 +1,11 @@
+{
+  "installCommand": "npm ci --prefix Administrator && npm ci --prefix Customer",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/customer", "destination": "/customer/" },
+    { "source": "/customer/(.*)", "destination": "/customer/index.html" },
+    { "source": "/employee", "destination": "/employee/" },
+    { "source": "/employee/(.*)", "destination": "/employee/index.html" }
+  ]
+}

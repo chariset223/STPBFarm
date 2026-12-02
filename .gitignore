@@ -1,0 +1,19 @@
+# Dependencies and generated builds
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vercel/
+
+# Local environment settings (keep example templates)
+**/.env
+**/.env.*
+!**/.env.example
+
+# Local credentials and key material
+Credentials.txt
+*.pem
+*.key
+
+# Supabase CLI local state
+**/supabase/.temp/
