@@ -1,0 +1,2 @@
+-- Superseded by plantation-fixed-harvest-expiry.sql.
+-- Use plantation-stock-sets-migration.sql for fixed harvest amounts, expiry sets, and sale blocking.

@@ -4,6 +4,7 @@ import EmployeeManager from './components/EmployeeManager.jsx'
 import ServiceInbox from './components/ServiceInbox.jsx'
 import AdminProductCatalog from './components/AdminProductCatalog.jsx'
 import StockManager from './components/StockManager.jsx'
+import Plantation from './components/Plantation.jsx'
 import { syncOrderProcesses } from './lib/deviceOrderProcess.js'
 import './index.css'
 
@@ -12,11 +13,11 @@ const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 const db = url && key ? createClient(url, key, { auth: { persistSession: true, autoRefreshToken: true } }) : null
 const roleLabel = { staff: 'Farm Staff', supervisor: 'Data Analyst', administrator: 'Administrator' }
 const rolePages = {
-  administrator: ['Dashboard', 'Stocks', 'Crop Products', 'Users & Account'],
+  administrator: ['Dashboard', 'Stocks', 'Plantation', 'Crop Products', 'Users & Account'],
   supervisor: ['Dashboard', 'Stocks', 'Crop Products', 'Transaction/Sales', 'Reports'],
   staff: ['Dashboard', 'Stocks', 'Orders', 'Customer Service'],
 }
-const emptyData = { products: [], stockFlags: [], restocks: [], restockAvailable: true, orders: [], customers: [], employees: [], serviceThreads: [], serviceAvailable: true }
+const emptyData = { products: [], stockSets: [], stockSetsAvailable: true, plantationCycles: [], plantationAvailable: true, orders: [], customers: [], employees: [], serviceThreads: [], serviceAvailable: true }
 const peso = value => new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 2 }).format(Number(value) || 0)
 const date = value => value ? new Date(value).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'
 const missingServiceSchema = error => error?.code === '42P01' || error?.code === 'PGRST205'
@@ -28,6 +29,7 @@ export default function App() {
   const [page, setPage] = useState('Dashboard')
   const [data, setData] = useState(emptyData)
   const ordersRef = useRef(data.orders)
+  const stockSetsAvailableRef = useRef(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [form, setForm] = useState({})
@@ -59,6 +61,7 @@ export default function App() {
       if (authError?.name === 'AuthSessionMissingError') {
         setUser(null)
         setProfile(null)
+        stockSetsAvailableRef.current = false
         setData(emptyData)
         return
       }
@@ -66,6 +69,7 @@ export default function App() {
       if (!currentUser) {
         setUser(null)
         setProfile(null)
+        stockSetsAvailableRef.current = false
         setData(emptyData)
         return
       }
@@ -83,39 +87,38 @@ export default function App() {
       setUser(currentUser)
       setProfile(currentProfile)
 
-      const { error: arrivalError } = await db.rpc('complete_due_farm_stock_restocks')
-      if (arrivalError && !['PGRST202', '42883'].includes(arrivalError.code)) throw arrivalError
-
       const org = currentProfile.organization_id
       const queries = [
         ['products', db.from('farm_products').select('*').eq('active', true).order('name')],
-        ['stockFlags', db.from('farm_product_stock_flags').select('*').eq('organization_id', org)],
+        ['stockSets', db.from('farm_product_stock_batches').select('id,organization_id,product_id,cycle_number,quantity,remaining_quantity,harvested_at,expires_at,expired_at,flagged_at,flagged_by,dumped_at,dumped_by,set_label').eq('organization_id', org).order('expires_at')],
         ['orders', loadAllFarmRows(() => db.from('farm_orders').select('*,farm_customers(display_name,email),farm_order_items(*,farm_products(name,unit,category))').eq('organization_id', org).order('created_at', { ascending: false }).order('id', { ascending: false }))],
         ['customers', db.from('farm_customers').select('id,display_name,email,phone,created_at').eq('organization_id', org).order('created_at', { ascending: false })],
       ]
+      if (isAdminFor(currentProfile)) queries.push(['plantationCycles', db.from('farm_plantation_cycles').select('*').eq('organization_id', org).order('product_id')])
       if (isAdminFor(currentProfile)) queries.push(['employees', db.from('user_profiles').select('id,organization_id,display_name,email,role,is_active,is_on_duty').eq('organization_id', org).order('display_name')])
-      const [results, serviceResult, restockResult] = await Promise.all([
+      const [results, serviceResult] = await Promise.all([
         Promise.all(queries.map(([, query]) => query)),
         currentProfile.role === 'staff'
           ? db.from('farm_customer_service_threads').select('id,organization_id,customer_id,assigned_staff_id,order_id,subject,category,status,created_at,last_message_at,farm_customers(display_name,email),farm_orders(order_number)').eq('organization_id', org).order('last_message_at', { ascending: false })
           : Promise.resolve(null),
-        db.from('farm_stock_restocks').select('id,organization_id,product_id,quantity,status,requested_at,expected_arrival_at,received_at').eq('organization_id', org).order('requested_at', { ascending: false }),
       ])
       const next = { ...emptyData }
       results.forEach((result, index) => {
-        if (result.error) throw result.error
+        if (result.error) {
+          if (queries[index][0] === 'stockSets' && ['42P01', '42703', 'PGRST204', 'PGRST205'].includes(result.error.code)) next.stockSetsAvailable = false
+          else if (queries[index][0] === 'plantationCycles' && ['42P01', '42703', 'PGRST204', 'PGRST205'].includes(result.error.code)) next.plantationAvailable = false
+          else throw result.error
+          return
+        }
         next[queries[index][0]] = result.data || []
       })
       if (serviceResult?.error) {
         if (missingServiceSchema(serviceResult.error)) next.serviceAvailable = false
         else throw serviceResult.error
       } else if (serviceResult) next.serviceThreads = serviceResult.data || []
-      if (restockResult.error) {
-        if (['42P01', 'PGRST205'].includes(restockResult.error.code)) next.restockAvailable = false
-        else throw restockResult.error
-      } else next.restocks = restockResult.data || []
       next.orders = await syncOrderProcesses(db, next.orders)
       ordersRef.current = next.orders
+      stockSetsAvailableRef.current = next.stockSetsAvailable
       setData(next)
     } catch (loadError) {
       setError(loadError.message || 'Could not load farm records.')
@@ -141,12 +144,16 @@ export default function App() {
       lastSync = wall
       inFlight = true
       try {
-        const { data: completedRestocks, error: restockError } = await db.rpc('complete_due_farm_stock_restocks')
-        if (restockError && !['PGRST202', '42883'].includes(restockError.code)) throw restockError
+        let updatedSets = 0
+        if (stockSetsAvailableRef.current) {
+          const result = await db.rpc('advance_farm_plantation_cycles', { device_now: new Date().toISOString() })
+          updatedSets = result.data
+          if (result.error) throw result.error
+        }
         const orders = await syncOrderProcesses(db, ordersRef.current)
         ordersRef.current = orders
         setData(current => ({ ...current, orders }))
-        if (Number(completedRestocks) > 0) await load()
+        if (Number(updatedSets) > 0) await load()
       } catch (processError) {
         setError(processError.message || 'Could not update order progress.')
       } finally { inFlight = false }
@@ -196,6 +203,7 @@ export default function App() {
     setUser(null)
     setProfile(null)
     setData(emptyData)
+    stockSetsAvailableRef.current = false
     setPage('Dashboard')
     setError(signOutError)
   }
@@ -277,14 +285,28 @@ export default function App() {
     finally { setServiceBusy(false) }
   }
 
-  const flagStock = async (productId, flagged, note = '') => {
+  const flagStockSet = async setId => {
     setBusy(true)
     setError('')
     try {
-      const { error: flagError } = await db.rpc('flag_farm_product_stock', { target_product_id: productId, should_flag: flagged, flag_note: note || null })
+      const { error: flagError } = await db.rpc('flag_farm_stock_batch', { target_batch_id: setId })
       if (flagError) throw flagError
       await load()
-    } catch (flagError) { setError(flagError.message || 'Could not update the stock flag.') }
+      setNotice('Crop set flagged for administrator review.')
+    } catch (flagError) { setError(flagError.message || 'Could not flag this crop set.') }
+    finally { setBusy(false) }
+  }
+
+  const dumpStockSet = async stockSet => {
+    if (!window.confirm(`Dump ${stockSet.set_label || 'this crop set'}? Its remaining amount will be removed from stock.`)) return
+    setBusy(true)
+    setError('')
+    try {
+      const { error: dumpError } = await db.rpc('dump_farm_stock_batch', { target_batch_id: stockSet.id })
+      if (dumpError) throw dumpError
+      await load()
+      setNotice(`${stockSet.set_label || 'Crop set'} dumped.`)
+    } catch (dumpError) { setError(dumpError.message || 'Could not dump this crop set.') }
     finally { setBusy(false) }
   }
 
@@ -348,20 +370,6 @@ export default function App() {
       if (uploadedPaths.length) await db.storage.from('farm-product-media').remove(uploadedPaths).catch(() => {})
       throw updateError
     } finally { setBusy(false) }
-  }
-
-  const requestRestock = async (productId, quantity) => {
-    setBusy(true)
-    setError('')
-    try {
-      const { error: restockError } = await db.rpc('request_farm_product_restock', { target_product_id: productId, restock_quantity: quantity })
-      if (restockError) throw restockError
-      await load()
-      const arrival = new Date(Date.now() + 86400000).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })
-      setNotice(`Restock scheduled. A bill will be sent with the product. Expected arrival: ${arrival}.`)
-      return true
-    } catch (restockError) { setError(restockError.message || 'Could not schedule the restock.'); return false }
-    finally { setBusy(false) }
   }
 
   const rejectOrder = async orderId => {
@@ -447,8 +455,9 @@ export default function App() {
         {error && <div className="error" role="alert">{error}</div>}
         {loading ? <div className="card">Loading farm records…</div> : <>
           {currentPage === 'Dashboard' && <Dashboard metrics={metrics} data={data} role={role} />}
+          {currentPage === 'Plantation' && <Plantation products={data.products} cycles={data.plantationCycles} available={data.plantationAvailable} expirationAvailable={data.stockSetsAvailable} />}
           {currentPage === 'Crop Products' && <AdminProductCatalog products={data.products} isAdmin={isAdmin} busy={busy} onCreate={addProduct} onUpdate={updateProduct} />}
-          {currentPage === 'Stocks' && <StockManager products={data.products} flags={data.stockFlags} restocks={data.restocks} restockAvailable={data.restockAvailable} isAdmin={isAdmin} isStaff={isStaff} busy={busy} onFlag={flagStock} onRestock={requestRestock} />}
+          {currentPage === 'Stocks' && <StockManager products={data.products} sets={data.stockSets} available={data.stockSetsAvailable} isAdmin={isAdmin} isStaff={isStaff} busy={busy} onFlag={flagStockSet} onDump={dumpStockSet} />}
           {currentPage === 'Customers' && <Table rows={data.customers} cols={['display_name', 'email', 'phone', 'created_at']} />}
           {currentPage === 'Transaction/Sales' && <Table rows={data.orders.map(order => ({ ...order, customer: order.farm_customers?.display_name }))} cols={['order_number', 'customer', 'created_at', 'total_amount', 'status']} />}
           {currentPage === 'Orders' && <OrderTable orders={data.orders} busy={busy} onCancel={openCancelDialog} onReject={rejectOrder} onRetryRefund={retryRefund} />}
@@ -489,8 +498,11 @@ function Dashboard({ metrics, data, role }) {
   const adminCards = [['Order value', peso(sales), 'Excludes rejected and cancelled'], ['Paid sales', peso(paidSales), 'Successful payments recorded'], ['Delivered', data.orders.filter(order => order.status === 'Received').length, 'Completed orders'], ['Average order', peso(eligible.length ? sales / eligible.length : 0), 'Per order, including delivered'], ['Customers', customers, 'With order history'], ['Awaiting payment', data.orders.filter(order => order.payment_status === 'pending' || order.status === 'Awaiting payment').length, 'Need follow-up']]
   const graph = useMemo(() => buildDashboardGraph(graphRange, customFrom, customTo, data.orders), [graphRange, customFrom, customTo, data.orders])
   const maxOrders = Math.max(1, ...graph.buckets.map(bucket => bucket.orders))
-  return <>
-    <div className="chips"><span>▦　{date(new Date())}</span><span>⚠　{low.length} products at or below low-stock level</span><span>⚑　{data.stockFlags.length} staff flags</span></div>
+  const flaggedSets = data.stockSets.filter(stockSet => stockSet.flagged_at && !stockSet.dumped_at).length
+  const quarantinedCrops = data.products.filter(product => data.stockSets.some(stockSet => stockSet.product_id === product.id && !stockSet.dumped_at && Number(stockSet.remaining_quantity || 0) > 0 && new Date(stockSet.expires_at).getTime() <= Date.now())).length
+  return <div className="dashboard-page">
+    <section className="dashboard-hero"><div className="dashboard-hero-copy"><span className="dashboard-hero-kicker">FARM OPERATIONS · OVERVIEW</span><h2>Today on the farm</h2><p>Stock, orders, and business performance in one place.</p></div><div className="dashboard-hero-summary"><div><span>Today</span><strong>{date(new Date())}</strong></div><div><span>Orders in progress</span><strong>{activeOrders.length}</strong></div><span className="dashboard-live-pill"><i aria-hidden="true"/>Live overview</span></div></section>
+    <div className="chips dashboard-alerts"><span>!　{low.length} products at or below low-stock level</span><span>⚑　{flaggedSets} flagged crop sets</span><span>×　{quarantinedCrops} crops quarantined</span></div>
     <div className="metrics">{cards.map(([label, value, subtitle], index) => <article className="metric" key={label}><span className={`metric-icon m${index}`}>{['⚑', '⬡', '!', '▤'][index]}</span><strong>{value}</strong><small>{label} · {subtitle}</small></article>)}</div>
     {role === 'administrator' && <div className="dashboard-carousel" aria-label="Business overview and reports">
       <div className={`dashboard-carousel-track${dashboardPage === 'reports' ? ' showing-reports' : ''}`}>
@@ -505,8 +517,8 @@ function Dashboard({ metrics, data, role }) {
     </div>}
     <section className="dashboard-analytics" aria-label="Orders chart"><div className="graph-controls"><label>Show range<select value={graphRange} onChange={event => setGraphRange(event.target.value)}><option value="today">Today · hourly</option><option value="7days">Past 7 days · daily</option><option value="12weeks">Past 12 weeks · weekly</option><option value="12months">Past 12 months · monthly</option><option value="5years">Past 5 years · yearly</option><option value="custom">Custom date range</option></select></label>{graphRange === 'custom' && <div className="graph-custom-range"><label>From<input type="date" value={customFrom} max={customTo} onChange={event => setCustomFrom(event.target.value)} /></label><label>Up to<input type="date" value={customTo} min={customFrom} onChange={event => setCustomTo(event.target.value)} /></label></div>}</div>{graph.error&&<p className="graph-error" role="alert">{graph.error}</p>}<OrdersChartCard buckets={graph.buckets} maxOrders={maxOrders}/></section>
     {role === 'administrator' && <BusinessAnalytics orders={data.orders} products={data.products} />}
-    <div className="lower"><article className="card"><b>Products needing attention</b><Table rows={low.slice(0, 7).map(product => ({ name: product.name, stock: `${Number(product.stock_quantity).toLocaleString()} ${product.unit}`, status: data.stockFlags.some(flag => flag.product_id === product.id) ? 'Staff flagged' : 'Low stock' }))} cols={['name', 'stock', 'status']} /></article><article className="card"><b>Orders requiring attention</b><Table rows={activeOrders.slice(0, 7).map(order => ({ ...order, customer: order.farm_customers?.display_name }))} cols={['order_number', 'customer', 'created_at', 'total_amount', 'status']} /></article></div>
-  </>
+    <div className="lower"><article className="card"><b>Products needing attention</b><Table rows={low.slice(0, 7).map(product => ({ name: product.name, stock: `${Number(product.stock_quantity).toLocaleString()} ${product.unit}`, status: data.stockSets.some(stockSet => stockSet.product_id === product.id && stockSet.flagged_at && !stockSet.dumped_at) ? 'Flagged crop set' : 'Low stock' }))} cols={['name', 'stock', 'status']} /></article><article className="card"><b>Orders requiring attention</b><Table rows={activeOrders.slice(0, 7).map(order => ({ ...order, customer: order.farm_customers?.display_name }))} cols={['order_number', 'customer', 'created_at', 'total_amount', 'status']} /></article></div>
+  </div>
 }
 
 function localDateInput(value) {
@@ -690,7 +702,7 @@ function Reports({ metrics, data }) {
     ['Average order', peso(included.length ? sales / included.length : 0), 'Across active and delivered orders'],
     ['Paid sales', peso(included.filter(order => ['paid','demo_paid'].includes(order.payment_status)).reduce((sum, order) => sum + Number(order.total_amount || 0), 0)), 'Payments recorded'],
     ['Products', metrics.crops, `${metrics.stock.toLocaleString()} stock units on hand`],
-    ['Stock attention', lowStock + data.stockFlags.length, `${lowStock} low · ${data.stockFlags.length} staff flags`],
+    ['Stock attention', lowStock + data.stockSets.filter(stockSet => stockSet.flagged_at && !stockSet.dumped_at).length, `${lowStock} low · ${data.stockSets.filter(stockSet => stockSet.flagged_at && !stockSet.dumped_at).length} flagged sets`],
   ]
   return <div className="report-page"><div className="report-intro"><h2>Business reports</h2><p>A consistent snapshot of sales, order fulfillment, and stock health.</p></div><div className="report-grid">{stats.map(([label,value,note],index)=><article className="card report-card" key={label}><span className={`report-icon report-icon-${index%4}`}>{['↗','▤','◷','✓','⬡','⚑'][index]}</span><small>{label}</small><strong>{value}</strong><p>{note}</p></article>)}</div></div>
 }

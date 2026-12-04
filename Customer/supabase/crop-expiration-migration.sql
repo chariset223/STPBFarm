@@ -1,0 +1,2 @@
+-- Superseded by plantation-stock-sets-migration.sql.
+-- Use the stock-sets migration for current database setup and expiry handling.

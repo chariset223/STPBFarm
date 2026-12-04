@@ -1,0 +1,2 @@
+-- Superseded by plantation-stock-sets-migration.sql.
+-- The current stock-sets migration safely configures expiry, contamination, and disposal as one workflow.

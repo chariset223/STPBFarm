@@ -7,11 +7,9 @@ export const supabase = supabaseReady ? createClient(url, key, { auth: { persist
 
 export async function loadFarmSession() {
   if (!supabase) return { user: null, products: [], orders: [], addresses: [], serviceThreads: [], serviceAvailable: false }
-  const { error: stockArrivalError } = await supabase.rpc('complete_due_farm_stock_restocks')
-  if (stockArrivalError && !['PGRST202', '42883'].includes(stockArrivalError.code)) throw stockArrivalError
   const { data: { user }, error } = await supabase.auth.getUser()
   if (error && error.name !== 'AuthSessionMissingError') throw error
-  const products = await supabase.from('farm_products').select('*').eq('active', true).order('name')
+  const products = await supabase.rpc('get_farm_customer_catalog')
   if (products.error) throw products.error
   if (!user) return { user: null, products: products.data || [], orders: [], addresses: [], serviceThreads: [], serviceAvailable: false }
   const [profile, orders, addresses, serviceThreads] = await Promise.all([
@@ -95,7 +93,7 @@ export async function deleteFarmCustomerAddress(addressId) {
 export async function signOutFarm() { if (supabase) { const { error } = await supabase.auth.signOut(); if (error) throw error } }
 export async function createFarmOrder(items, deliveryAddressId, paymentOption = 'cod', paymentMethod = 'cod') {
   if (!supabase) throw new Error('Supabase is not configured.')
-  const { data, error } = await supabase.rpc('place_farm_customer_order_v2', { order_items: items.map(item => ({ product_id: item.id, product_form: item.product_form || 'raw', quantity: Number(item.qty) })), delivery_address_id: deliveryAddressId, payment_choice: paymentOption, method_choice: paymentMethod })
+  const { data, error } = await supabase.rpc('place_farm_customer_order_v3', { order_items: items.map(item => ({ product_id: item.id, product_form: item.product_form || 'raw', quantity: Number(item.qty) })), delivery_address_id: deliveryAddressId, payment_choice: paymentOption, method_choice: paymentMethod })
   if (error) throw error
   return Array.isArray(data) ? data[0] : data
 }
